@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Neuromuscular Visualization 9:16</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: #020617; /* slate-950 */
+      color: #e5e7eb;      /* slate-200 */
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+        sans-serif;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* 9:16 container */
+    #wrapper {
+      width: min(100vw, 56.25vh); /* 9:16 ratio: width = 9/16 * height */
+      aspect-ratio: 9 / 16;
+      border-radius: 24px;
+      overflow: hidden;
+      position: relative;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8);
+      background: radial-gradient(circle at top, #020617 0, #000 65%);
+    }
+
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    #phaseLabel {
+      position: absolute;
+      left: 50%;
+      bottom: 16px;
+      transform: translateX(-50%);
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #e5e7eb;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.4);
+      backdrop-filter: blur(12px);
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="wrapper">
+    <canvas id="scene"></canvas>
+    <div id="phaseLabel"></div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+    const phaseLabel = document.getElementById("phaseLabel");
+    const wrapper = document.getElementById("wrapper");
+
+    function resizeCanvas() {
+      const rect = wrapper.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+
+    // Phase definitions (ms)
+    const phases = [
+      { name: "Neuromuscular synapse (ACh release)", duration: 3000 },
+      { name: "Muscle AP propagation", duration: 2500 },
+      { name: "T-tubule & Ca²⁺ release", duration: 2500 },
+      { name: "Cross-bridge cycle", duration: 3200 },
+    ];
+
+    const totalDuration = phases.reduce((sum, p) => sum + p.duration, 0);
+
+    function getPhaseAtTime(t) {
+      const tCycle = t % totalDuration;
+      let acc = 0;
+      for (let i = 0; i < phases.length; i++) {
+        const start = acc;
+        const end = acc + phases[i].duration;
+        if (tCycle >= start && tCycle < end) {
+          const phaseTime = tCycle - start;
+          const progress = phaseTime / phases[i].duration;
+          return { index: i, phase: phases[i], progress, timeInPhase: phaseTime };
+        }
+        acc = end;
+      }
+      // fallback
+      return { index: 0, phase: phases[0], progress: 0, timeInPhase: 0 };
+    }
+
+    // Helper: draw glowing circle
+    function glowCircle(x, y, r, color, glowStrength = 15) {
+      const g = ctx.createRadialGradient(x, y, r * 0.2, x, y, r + glowStrength);
+      g.addColorStop(0, color);
+      g.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r + glowStrength, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Helper: draw rounded rect
+    function roundRect(x, y, w, h, r) {
+      const radius = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + radius, y);
+      ctx.lineTo(x + w - radius, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+      ctx.lineTo(x + w, y + h - radius);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+      ctx.lineTo(x + radius, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+      ctx.lineTo(x, y + radius);
+      ctx.quadraticCurveTo(x, y, x + radius, y);
+      ctx.closePath();
+    }
+
+    // Color palette
+    const COLORS = {
+      bgTop: "#020617",
+      bgBottom: "#000000",
+      neuron: "#facc15", // yellow
+      ach: "#22c55e",    // green
+      ap: "#38bdf8",     // blue
+      ca: "#fb7185",     // pink/red
+      actin: "#e5e7eb",  // light
+      myosin: "#64748b", // slate-500
+      atp: "#a855f7",    // purple
+    };
+
+    function drawBackground(w, h) {
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, COLORS.bgTop);
+      grad.addColorStop(1, COLORS.bgBottom);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      // subtle grid / sarcomere vibe
+      ctx.strokeStyle = "rgba(15,23,42,0.7)";
+      ctx.lineWidth = 1;
+      const spacing = h / 12;
+      ctx.beginPath();
+      for (let y = spacing; y < h; y += spacing) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+      }
+      ctx.stroke();
+    }
+
+    // Phase 0: Neuromuscular synapse
+    function drawSynapse(w, h, tNorm) {
+      const cx = w * 0.5;
+      const cy = h * 0.35;
+      const gap = w * 0.18;
+      const radiusNeuron = w * 0.12;
+      const endPlateWidth = w * 0.22;
+      const endPlateHeight = h * 0.15;
+
+      // Axon shaft
+      ctx.strokeStyle = "rgba(250,204,21,0.25)";
+      ctx.lineWidth = w * 0.012;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.15, cy - h * 0.2);
+      ctx.lineTo(w * 0.32, cy - h * 0.05);
+      ctx.stroke();
+
+      // AP traveling along axon
+      const apPos = w * 0.15 + (w * 0.17) * tNorm;
+      glowCircle(apPos, cy - h * 0.13, w * 0.015, "rgba(250,204,21,0.9)", 10);
+
+      // Neuron terminal
+      glowCircle(cx - gap / 2, cy, radiusNeuron, COLORS.neuron, 25);
+
+      // Muscle end plate
+      const epX = cx + gap / 2 - endPlateWidth / 2;
+      const epY = cy - endPlateHeight / 2;
+      ctx.save();
+      roundRect(epX, epY, endPlateWidth, endPlateHeight, 16);
+      ctx.clip();
+      const epGrad = ctx.createLinearGradient(epX, epY, epX, epY + endPlateHeight);
+      epGrad.addColorStop(0, "#0b1220");
+      epGrad.addColorStop(1, "#020617");
+      ctx.fillStyle = epGrad;
+      ctx.fillRect(epX, epY, endPlateWidth, endPlateHeight);
+      ctx.restore();
+
+      ctx.strokeStyle = "rgba(148,163,184,0.6)";
+      ctx.lineWidth = 1.5;
+      roundRect(epX, epY, endPlateWidth, endPlateHeight, 16);
+      ctx.stroke();
+
+      // Folded receptors
+      ctx.strokeStyle = "rgba(56,189,248,0.5)";
+      ctx.lineWidth = 1;
+      for (let i = 0; i < 6; i++) {
+        const rx = epX + endPlateWidth * (0.1 + 0.13 * i);
+        ctx.beginPath();
+        ctx.moveTo(rx, epY + endPlateHeight * 0.3);
+        ctx.lineTo(rx, epY + endPlateHeight * 0.8);
+        ctx.stroke();
+      }
+
+      // ACh vesicles traveling
+      const numACh = 12;
+      for (let i = 0; i < numACh; i++) {
+        const localT =
+          Math.min(1, Math.max(0, (tNorm * 1.1) * 1.4 - i * 0.07)); // stagger release
+        const startX = cx - gap / 2 + radiusNeuron * 0.4;
+        const endX = cx + gap / 2 - endPlateWidth * 0.6;
+        const x = startX + (endX - startX) * localT;
+        const yOff = (i % 2 === 0 ? -1 : 1) * (h * 0.01 * (i % 3));
+        const y = cy + yOff;
+        if (localT > 0 && localT <= 1) {
+          glowCircle(x, y, w * 0.007, COLORS.ach, 6);
+        }
+      }
+    }
+
+    // Phase 1: AP propagation along sarcolemma
+    function drawPropagation(w, h, tNorm) {
+      const centerY = h * 0.5;
+      const length = w * 0.8;
+      const xStart = (w - length) / 2;
+      const xEnd = xStart + length;
+
+      // Muscle fiber outline
+      ctx.lineWidth = h * 0.04;
+      ctx.strokeStyle = "rgba(15,23,42,0.9)";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(xStart, centerY);
+      ctx.lineTo(xEnd, centerY);
+      ctx.stroke();
+
+      // Resting membrane baseline
+      ctx.lineWidth = h * 0.02;
+      ctx.strokeStyle = "rgba(30,64,175,0.7)";
+      ctx.beginPath();
+      ctx.moveTo(xStart, centerY);
+      ctx.lineTo(xEnd, centerY);
+      ctx.stroke();
+
+      // AP traveling wave
+      const wavePos = xStart + length * tNorm;
+      const waveWidth = length * 0.15;
+
+      const grad = ctx.createLinearGradient(
+        wavePos - waveWidth,
+        centerY,
+        wavePos + waveWidth,
+        centerY
+      );
+      grad.addColorStop(0, "rgba(56,189,248,0)");
+      grad.addColorStop(0.5, "rgba(56,189,248,1)");
+      grad.addColorStop(1, "rgba(56,189,248,0)");
+
+      ctx.lineWidth = h * 0.04;
+      ctx.strokeStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(xStart, centerY);
+      ctx.lineTo(xEnd, centerY);
+      ctx.stroke();
+
+      // T-tubules as vertical lines that "light up" as wave passes
+      const tubuleCount = 9;
+      for (let i = 0; i < tubuleCount; i++) {
+        const tx = xStart + (length * i) / (tubuleCount - 1);
+        const dist = Math.abs((tx - wavePos) / waveWidth);
+        const intensity = Math.max(0, 1 - dist);
+        const alpha = 0.15 + 0.6 * intensity;
+        ctx.lineWidth = w * 0.01;
+        ctx.strokeStyle = `rgba(56,189,248,${alpha})`;
+        ctx.beginPath();
+        ctx.moveTo(tx, centerY - h * 0.18);
+        ctx.lineTo(tx, centerY + h * 0.18);
+        ctx.stroke();
+      }
+    }
+
+    // Phase 2: T-tubule & SR Ca2+ release
+    function drawCaRelease(w, h, tNorm) {
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const tubuleWidth = w * 0.06;
+      const tubuleHeight = h * 0.7;
+      const srWidth = w * 0.14;
+      const srHeight = h * 0.55;
+
+      // T-tubule
+      roundRect(
+        cx - tubuleWidth / 2,
+        cy - tubuleHeight / 2,
+        tubuleWidth,
+        tubuleHeight,
+        12
+      );
+      ctx.fillStyle = "rgba(15,23,42,0.98)";
+      ctx.fill();
+
+      // Voltage glow inside T-tubule
+      const vGrad = ctx.createLinearGradient(
+        cx,
+        cy - tubuleHeight / 2,
+        cx,
+        cy + tubuleHeight / 2
+      );
+      vGrad.addColorStop(0, "rgba(56,189,248,0.0)");
+      vGrad.addColorStop(0.5, "rgba(56,189,248,0.8)");
+      vGrad.addColorStop(1, "rgba(56,189,248,0.0)");
+      ctx.fillStyle = vGrad;
+      roundRect(
+        cx - tubuleWidth * 0.5,
+        cy - tubuleHeight / 2,
+        tubuleWidth,
+        tubuleHeight,
+        12
+      );
+      ctx.fill();
+
+      // SR cisternae left & right
+      function drawSR(x) {
+        roundRect(x, cy - srHeight / 2, srWidth, srHeight, 24);
+        const srGrad = ctx.createLinearGradient(
+          x,
+          cy - srHeight / 2,
+          x + srWidth,
+          cy + srHeight / 2
+        );
+        srGrad.addColorStop(0, "#111827");
+        srGrad.addColorStop(1, "#020617");
+        ctx.fillStyle = srGrad;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(148,163,184,0.6)";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      drawSR(cx - tubuleWidth / 2 - srWidth);
+      drawSR(cx + tubuleWidth / 2);
+
+      // RyR "clusters" at interface
+      ctx.fillStyle = "rgba(248,250,252,0.8)";
+      const ryrCount = 5;
+      for (let i = 0; i < ryrCount; i++) {
+        const ry = cy - srHeight / 3 + (i * srHeight) / (ryrCount + 1);
+        const rxLeft = cx - tubuleWidth / 2 - w * 0.025;
+        const rxRight = cx + tubuleWidth / 2 + w * 0.025;
+        const r = w * 0.01;
+        ctx.beginPath();
+        ctx.arc(rxLeft, ry, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(rxRight, ry, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Ca2+ puff from SR -> myofilament area
+      const caPuffs = 80;
+      for (let i = 0; i < caPuffs; i++) {
+        const side = i % 2 === 0 ? -1 : 1; // left or right SR
+        const baseX =
+          side === -1
+            ? cx - tubuleWidth / 2 - srWidth * 0.3
+            : cx + tubuleWidth / 2 + srWidth * 0.3;
+        const releaseStart = 0.15;
+        const releaseEnd = 0.95;
+        if (tNorm < releaseStart) continue;
+        const localT = Math.min(
+          1,
+          (tNorm - releaseStart) / (releaseEnd - releaseStart)
+        );
+        const angleSpread = Math.PI / 2.5;
+        const baseAngle = side === -1 ? Math.PI / 2 : Math.PI / 2;
+        const jitter = ((i * 37) % 100) / 100 - 0.5;
+        const angle = baseAngle + angleSpread * jitter;
+        const radiusMax = w * 0.18;
+        const r = radiusMax * localT * (0.7 + 0.3 * Math.random());
+        const x = baseX + Math.cos(angle) * r * (side === -1 ? -1 : 1);
+        const y = cy + Math.sin(angle) * r * (Math.random() > 0.5 ? 1 : -1);
+        const size = w * 0.006 * (0.7 + 0.5 * Math.random());
+        const alpha = 0.1 + 0.9 * (1 - localT);
+        glowCircle(
+          x,
+          y,
+          size,
+          `rgba(251,113,133,${alpha.toFixed(2)})`,
+          size * 3
+        );
+      }
+    }
+
+    // Phase 3: Cross-bridge cycle
+    function drawCrossBridge(w, h, tNorm) {
+      const cx = w * 0.5;
+      const cy = h * 0.52;
+      const sarcWidth = w * 0.78;
+      const sarcHeight = h * 0.26;
+      const sarcX = cx - sarcWidth / 2;
+      const sarcY = cy - sarcHeight / 2;
+
+      // Sarcomere box
+      roundRect(sarcX, sarcY, sarcWidth, sarcHeight, 18);
+      ctx.fillStyle = "rgba(15,23,42,0.95)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(148,163,184,0.5)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Z-lines
+      ctx.strokeStyle = "rgba(148,163,184,0.5)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sarcX + sarcWidth * 0.08, sarcY);
+      ctx.lineTo(sarcX + sarcWidth * 0.08, sarcY + sarcHeight);
+      ctx.moveTo(sarcX + sarcWidth * 0.92, sarcY);
+      ctx.lineTo(sarcX + sarcWidth * 0.92, sarcY + sarcHeight);
+      ctx.stroke();
+
+      // Actin filaments
+      ctx.strokeStyle = COLORS.actin;
+      ctx.lineWidth = 2;
+      const actinYOffset = sarcHeight * 0.18;
+      for (let row = -1; row <= 1; row += 2) {
+        const y = cy + row * actinYOffset;
+        ctx.beginPath();
+        ctx.moveTo(sarcX + sarcWidth * 0.08, y);
+        ctx.lineTo(sarcX + sarcWidth * 0.49, y);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(sarcX + sarcWidth * 0.51, y);
+        ctx.lineTo(sarcX + sarcWidth * 0.92, y);
+        ctx.stroke();
+      }
+
+      // Myosin thick filament
+      ctx.strokeStyle = COLORS.myosin;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(sarcX + sarcWidth * 0.3, cy);
+      ctx.lineTo(sarcX + sarcWidth * 0.7, cy);
+      ctx.stroke();
+
+      // Myosin heads (cross-bridges)
+      const headCount = 6;
+      const breathing = 0.5 + 0.5 * Math.sin(tNorm * Math.PI * 2); // 0..1
+      for (let i = 0; i < headCount; i++) {
+        const frac = i / (headCount - 1);
+        const baseX = sarcX + sarcWidth * (0.3 + 0.4 * frac);
+        const dir = i % 2 === 0 ? 1 : -1; // up or down
+        const attachY =
+          cy + dir * (actinYOffset - h * 0.015); // where it would bind actin
+        const pivotY = cy;
+
+        // angle oscillates to represent power stroke vs cocked
+        const baseAngle = dir * (Math.PI / 3);
+        const strokeAngle = dir * (Math.PI / 7);
+        const angle =
+          baseAngle +
+          (strokeAngle - baseAngle) * (0.25 + 0.75 * breathing); // 0.25 to 1 mix
+
+        const armLength = h * 0.045;
+
+        const endX = baseX + armLength * Math.cos(angle);
+        const endY = pivotY + armLength * Math.sin(angle);
+
+        // arm
+        ctx.strokeStyle = COLORS.myosin;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(baseX, pivotY);
+        ctx.lineTo(endX, endY);
+        ctx.stroke();
+
+        // head
+        ctx.fillStyle = COLORS.myosin;
+        ctx.beginPath();
+        ctx.arc(endX, endY, h * 0.01, 0, Math.PI * 2);
+        ctx.fill();
+
+        // ATP / ADP+Pi indicator as subtle color pulse
+        const phase = (tNorm * 4 + frac * 2) % 1; // 4 cycles per loop
+        let atpAlpha = 0;
+        if (phase < 0.25) {
+          // ATP bound (detached)
+          atpAlpha = 1 - phase / 0.25;
+        }
+        ctx.fillStyle = `rgba(168,85,247,${0.7 * atpAlpha})`;
+        ctx.beginPath();
+        ctx.arc(baseX, pivotY - h * 0.025, h * 0.01, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Ca2+ cloud around actin (still present)
+      const caCount = 40;
+      for (let i = 0; i < caCount; i++) {
+        const angle = ((i * 37) % 360) * (Math.PI / 180);
+        const ringR = h * 0.12 + (Math.sin(tNorm * Math.PI * 2 + i) * h) / 80;
+        const x = cx + Math.cos(angle) * ringR;
+        const y = cy + Math.sin(angle) * ringR * 0.35;
+        const size = w * 0.004;
+        const alpha = 0.2 + 0.4 * Math.random();
+        glowCircle(
+          x,
+          y,
+          size,
+          `rgba(251,113,133,${alpha.toFixed(2)})`,
+          size * 3
+        );
+      }
+    }
+
+    let startTime = null;
+
+    function animate(timestamp) {
+      if (!startTime) startTime = timestamp;
+      const elapsed = timestamp - startTime;
+
+      const { index, phase, progress } = getPhaseAtTime(elapsed);
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+
+      drawBackground(w, h);
+
+      switch (index) {
+        case 0:
+          drawSynapse(w, h, progress);
+          break;
+        case 1:
+          drawPropagation(w, h, progress);
+          break;
+        case 2:
+          drawCaRelease(w, h, progress);
+          break;
+        case 3:
+          drawCrossBridge(w, h, progress);
+          break;
+      }
+
+      phaseLabel.textContent = phase.name;
+
+      requestAnimationFrame(animate);
+    }
+
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
